@@ -19,7 +19,7 @@ static const unsigned long ESP_BAUD = 9600UL;
 // =========================================================================
 // CONFIGURACIÓN ESPECÍFICA DEL ESP32-WROOM-32 (WI-FI Y UART2)
 // =========================================================================
-static const char* WIFI_SSID = "cesar_se_la_come";
+static const char* WIFI_SSID = "IOTCONEXION";
 static const char* WIFI_PASSWORD = "biaylli";
 
 // Opcional: envío HTTP POST a servidor externo
