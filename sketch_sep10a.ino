@@ -11,7 +11,7 @@
 #include <ESPmDNS.h>
 
 // Nombre y clave de la red Wi-Fi del ESP32 (la clave DEBE tener mínimo 8 caracteres)
-const char* AP_SSID ="Cesar_se_la_come";
+const char* AP_SSID ="IOTCONEXION";
 const char* AP_PASS = "biaylli2026";
 
 WebServer server(80);
