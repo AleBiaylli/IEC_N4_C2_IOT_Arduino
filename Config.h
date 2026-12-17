@@ -6,11 +6,11 @@
 // =========================================================================
 // UMBRALES COMPARTIDOS POR TODO EL SISTEMA (ARDUINO UNO + ESP32)
 // =========================================================================
-static const int TEMP_LOW_MAX_C = 24;      // <= 22 °C: Verde (Normal)
+static const int TEMP_LOW_MAX_C = 24;      // <= 24 °C: Verde (Normal)
 static const int TEMP_MEDIUM_MAX_C = 28;   // <= 28 °C: Amarillo | > 28 °C: Rojo (Alerta)
-static const int TEMP_FAN_ON_C = 27;       // Umbral automático ventilador
-static const int SOIL_WATER_ON_PCT = 35;   // Umbral automático riego
-static const int SOIL_LOW_ALERT_PCT = 15;  // <= 15 %: Alerta suelo seco en App/Web
+static const int TEMP_FAN_ON_C = 27;       // > 27 °C: Umbral crítico automático ventilador
+static const int SOIL_WATER_ON_PCT = 15;   // <= 15 %: Umbral crítico automático bomba/servo
+static const int SOIL_LOW_ALERT_PCT = 15;  // <= 15 %: Alerta suelo seco en App
 
 static const unsigned long SERIAL_BAUD_RATE = 9600UL;
 static const unsigned long ESP_BAUD = 9600UL;
@@ -19,8 +19,8 @@ static const unsigned long ESP_BAUD = 9600UL;
 // =========================================================================
 // CONFIGURACIÓN ESPECÍFICA DEL ESP32-WROOM-32 (WI-FI Y UART2)
 // =========================================================================
-static const char* WIFI_SSID = "cesar_se_la_come";
-static const char* WIFI_PASSWORD = "biaylli";
+static const char* WIFI_SSID = "IOTCONEXION";
+static const char* WIFI_PASSWORD = "biaylli2026";
 
 // Opcional: envío HTTP POST a servidor externo
 static const bool ENABLE_CLOUD_POST = false;
@@ -32,7 +32,7 @@ static const uint8_t ESP32_TX2_PIN = 17;   // Conectar directo a A1 del Arduino
 
 #else
 // =========================================================================
-// CONFIGURACIÓN ESPECÍFICA DEL ARDUINO UNO (PIN-MAP ORIGINAL)
+// CONFIGURACIÓN ESPECÍFICA DEL ARDUINO UNO (PIN-MAP COMPLETO)
 // =========================================================================
 static const uint8_t PIN_DHT = 2;
 static const uint8_t PIN_LED_GREEN = 3;
@@ -47,9 +47,14 @@ static const unsigned long BT_BAUD_RATE = 9600UL;
 
 // Relé de 4 canales (activos en LOW)
 static const uint8_t PIN_RELAY_FAN = 8;    // CH1 -> Ventilador
-static const uint8_t PIN_RELAY_WATER = 9;  // CH2 -> Bomba de agua
+static const uint8_t PIN_RELAY_WATER = 9;  // CH2 -> Bomba de agua Brushless DC 12V (1238B)
 static const uint8_t PIN_RELAY_CH3 = 10;   // CH3 -> Reserva
 static const uint8_t PIN_RELAY_CH4 = 11;   // CH4 -> Reserva
+
+// Servomotor bomba/válvula de agua (pin D12)
+static const uint8_t PIN_SERVO_WATER = 12;
+static const int SERVO_CERRADO = 0;
+static const int SERVO_ABIERTO = 90;
 
 // Sensor de Humedad del Suelo
 static const uint8_t PIN_SOIL_SENSOR = A0;

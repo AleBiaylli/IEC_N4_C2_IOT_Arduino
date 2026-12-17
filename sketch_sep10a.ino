@@ -11,8 +11,8 @@
 #include <ESPmDNS.h>
 
 // Nombre y clave de la red Wi-Fi del ESP32 (la clave DEBE tener mínimo 8 caracteres)
-const char* AP_SSID ="Cesar_se_la_come";
-const char* AP_PASS = "biaylli2026";
+const char* AP_SSID = WIFI_SSID;
+const char* AP_PASS = WIFI_PASSWORD;
 
 WebServer server(80);
 WiFiUDP udp;
@@ -115,7 +115,8 @@ void handleCmd() {
   if (server.hasArg("c")) {
     String cmd = server.arg("c");
     cmd.trim();
-    if (cmd == "FAN:1" || cmd == "FAN:0" || cmd == "WATER:1" || cmd == "WATER:0" || cmd == "AUTO:1") {
+    if (cmd == "FAN:1" || cmd == "FAN:0" || cmd == "WATER:1" || cmd == "WATER:0" ||
+        cmd == "AUTO:1" || cmd == "IDLE_AUTO:30") {
       sendCommandToArduino(cmd);
       server.send(200, "application/json", "{\"status\":\"OK\",\"cmd\":\"" + cmd + "\"}");
       return;
@@ -173,7 +174,7 @@ void loop() {
 
 #else
 // =========================================================================
-// IMPLEMENTACIÓN PARA ARDUINO UNO (SENSORES + LCD + RELÉS + SERVOMOTOR)
+// IMPLEMENTACIÓN PARA ARDUINO UNO (AUTÓNOMO + BT + BOMBA 12V + SERVO)
 // =========================================================================
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
@@ -181,22 +182,26 @@ void loop() {
 #include <SoftwareSerial.h>
 #include <Servo.h>
 
-#define PIN_SERVO_WATER 12
-#define SERVO_CERRADO   0
-#define SERVO_ABIERTO   90
+static const unsigned long INACTIVIDAD_MS   = (10UL * 60UL * 1000UL); // 10 min sin comandos manuales
+static const unsigned long DURACION_AUTO_MS = (30UL * 60UL * 1000UL); // 30 min de vigilancia automática
 
 LiquidCrystal_I2C lcd(LCD_ADDR, LCD_COLS, LCD_ROWS);
 DHT dht(PIN_DHT, DHT11);
-SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);
+SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);    // HC-05/HC-06 en D6 (RX) y D7 (TX)
 SoftwareSerial espSerial(PIN_ESP_RX, PIN_ESP_TX); // ESP32 en A1 (RX) y A2 (TX)
 Servo bombaServo;
 
 unsigned long lastDhtReadMs = 0;
 unsigned long servoMoveStartMs = 0;
+unsigned long lastManualCmdMs = 0;
+unsigned long autoUntilMs = 0;
+unsigned long lastListenSwitchMs = 0;
+bool listeningEsp = true;
 bool servoMoving = false;
 int lastServoTarget = -1;
 
-bool autoMode = false;
+// Inicia en modo automático para actuar solo desde el arranque o tras desconexión total
+bool autoMode = true;
 bool fanState = false;
 bool waterState = false;
 
@@ -208,7 +213,7 @@ void setAllLedsOff() {
 
 void updateServoPosition(bool openWater) {
   int targetAngle = openWater ? SERVO_ABIERTO : SERVO_CERRADO;
-  if (targetAngle == lastServoTarget) return; // Evita repetir movimiento si ya está en su posición
+  if (targetAngle == lastServoTarget) return;
 
   lastServoTarget = targetAngle;
   if (!bombaServo.attached()) {
@@ -230,7 +235,9 @@ void handleServoIdle() {
 }
 
 void updateRelays() {
+  // CH1 (D8): Ventilador
   digitalWrite(PIN_RELAY_FAN, fanState ? LOW : HIGH);
+  // CH2 (D9): Bomba de agua Brushless DC 12V (1238B) + Servomotor (D12) en paralelo
   digitalWrite(PIN_RELAY_WATER, waterState ? LOW : HIGH);
   updateServoPosition(waterState);
 }
@@ -260,6 +267,7 @@ void showReadError() {
 
   Serial.println(F("[ERROR] No se pudo leer el sensor DHT11."));
   espSerial.println(F("ERR:DHT11"));
+  btSerial.println(F("ERR:DHT11"));
 }
 
 void showValues(int tempC, int humPct, int soilPct) {
@@ -290,6 +298,39 @@ void showValues(int tempC, int humPct, int soilPct) {
                  ",F:" + String(fanState ? 1 : 0) +
                  ",W:" + String(waterState ? 1 : 0);
   espSerial.println(trama);
+  btSerial.println(trama);
+}
+
+void aplicarUmbralesAutomaticos(int tempInt, int soilPct) {
+  // Umbral crítico de temperatura definido en Config.h (TEMP_FAN_ON_C = 27)
+  fanState = (tempInt > TEMP_FAN_ON_C);
+  // Umbral crítico de humedad del suelo definido en Config.h (SOIL_WATER_ON_PCT)
+  waterState = (soilPct <= SOIL_WATER_ON_PCT);
+  updateRelays();
+}
+
+void revisarInactividadYModoAuto(int tempInt, int soilPct) {
+  unsigned long ahora = millis();
+
+  // Si pasaron 10 min sin comando manual, activa modo automático por 30 min
+  if (!autoMode && (ahora - lastManualCmdMs >= INACTIVIDAD_MS)) {
+    autoMode = true;
+    autoUntilMs = ahora + DURACION_AUTO_MS;
+    Serial.println(F(">>> [AUTO] 10 min sin actividad: modo automatico activo por 30 min."));
+  }
+
+  // Si el modo automático por inactividad venció tras 30 min, vuelve a manual
+  if (autoMode && autoUntilMs > 0 && (long)(ahora - autoUntilMs) >= 0) {
+    autoMode = false;
+    autoUntilMs = 0;
+    lastManualCmdMs = ahora;
+    Serial.println(F(">>> [AUTO] Ventana de 30 min finalizada; vuelve a modo manual."));
+    return;
+  }
+
+  if (autoMode) {
+    aplicarUmbralesAutomaticos(tempInt, soilPct);
+  }
 }
 
 void parseCommandString(String cmd) {
@@ -297,25 +338,44 @@ void parseCommandString(String cmd) {
   if (cmd.length() == 0) return;
   cmd.toUpperCase();
 
+  if (cmd == "IDLE_AUTO:30") {
+    autoMode = true;
+    autoUntilMs = millis() + DURACION_AUTO_MS;
+    Serial.println(F(">>> [OK] Modo automatico por inactividad activado por 30 minutos."));
+    return;
+  }
+
   if (cmd == "AUTO:1" || cmd == "AUTO") {
     autoMode = true;
-    Serial.println(F(">>> [OK] Modo AUTOMATICO activado."));
-  } else if (cmd == "FAN:1" || cmd == "FAN ON" || cmd == "V:1" || cmd == "1") {
+    autoUntilMs = millis() + DURACION_AUTO_MS;
+    Serial.println(F(">>> [OK] Modo AUTOMATICO activado (30 min)."));
+    return;
+  }
+
+  if (cmd == "FAN:1" || cmd == "FAN ON" || cmd == "V:1" || cmd == "1") {
     autoMode = false;
+    autoUntilMs = 0;
+    lastManualCmdMs = millis();
     fanState = true;
     Serial.println(F(">>> [OK] Ventilador ENCENDIDO (Rele CH1 / D8 activo)."));
   } else if (cmd == "FAN:0" || cmd == "FAN OFF" || cmd == "V:0" || cmd == "0") {
     autoMode = false;
+    autoUntilMs = 0;
+    lastManualCmdMs = millis();
     fanState = false;
     Serial.println(F(">>> [OK] Ventilador APAGADO (Rele CH1 / D8 inactivo)."));
   } else if (cmd == "WATER:1" || cmd == "WATER ON" || cmd == "R:1") {
     autoMode = false;
+    autoUntilMs = 0;
+    lastManualCmdMs = millis();
     waterState = true;
-    Serial.println(F(">>> [OK] Bomba de agua ABIERTA (Rele CH2 / D9 + Servo 90°)."));
+    Serial.println(F(">>> [OK] Bomba 12V ENCENDIDA (Rele CH2 / D9 activo + Servo 90°)."));
   } else if (cmd == "WATER:0" || cmd == "WATER OFF" || cmd == "R:0") {
     autoMode = false;
+    autoUntilMs = 0;
+    lastManualCmdMs = millis();
     waterState = false;
-    Serial.println(F(">>> [OK] Bomba de agua CERRADA (Rele CH2 / D9 + Servo 0°)."));
+    Serial.println(F(">>> [OK] Bomba 12V APAGADA (Rele CH2 / D9 inactivo + Servo 0°)."));
   } else {
     Serial.print(F(">>> [AVISO] Comando no reconocido: "));
     Serial.println(cmd);
@@ -329,8 +389,23 @@ void checkCommands() {
   if (espSerial.available()) {
     parseCommandString(espSerial.readStringUntil('\n'));
   }
+  if (btSerial.available()) {
+    parseCommandString(btSerial.readStringUntil('\n'));
+  }
   if (Serial.available()) {
     parseCommandString(Serial.readStringUntil('\n'));
+  }
+
+  // Alterna escucha cada 500 ms entre ESP32 y HC-05/HC-06
+  unsigned long now = millis();
+  if (now - lastListenSwitchMs >= 500UL) {
+    lastListenSwitchMs = now;
+    listeningEsp = !listeningEsp;
+    if (listeningEsp) {
+      espSerial.listen();
+    } else {
+      btSerial.listen();
+    }
   }
 }
 
@@ -340,15 +415,24 @@ void setup() {
 
   Serial.println(F("===================================="));
   Serial.println(F("Sistema de Monitoreo IoT Iniciado"));
-  Serial.println(F("Comandos Monitor Serie (9600 baud):"));
-  Serial.println(F("  1  o  FAN:1   -> Encender ventilador"));
-  Serial.println(F("  0  o  FAN:0   -> Apagar ventilador"));
-  Serial.println(F("  WATER:1 / 0   -> Abrir / Cerrar bomba"));
+  Serial.print(F("Umbral critico ventilador: > "));
+  Serial.print(TEMP_FAN_ON_C);
+  Serial.println(F(" C"));
+  Serial.println(F("Bomba 12V (CH2/D9) + Servo (D12)"));
+  Serial.println(F("Auto 30 min tras 10 min sin accion"));
   Serial.println(F("===================================="));
 
   espSerial.begin(ESP_BAUD);
   espSerial.setTimeout(50);
+
+  btSerial.begin(BT_BAUD);
+  btSerial.setTimeout(50);
+
+  // Deja escuchando primero al ESP32 (canal principal)
   espSerial.listen();
+
+  lastManualCmdMs = millis();
+  autoUntilMs = millis() + DURACION_AUTO_MS;
 
   pinMode(PIN_LED_GREEN, OUTPUT);
   pinMode(PIN_LED_YELLOW, OUTPUT);
@@ -398,11 +482,7 @@ void loop() {
   int rawSoil = analogRead(PIN_SOIL_SENSOR);
   int soilPct = constrain(map(rawSoil, SOIL_DRY_VALUE, SOIL_WET_VALUE, 0, 100), 0, 100);
 
-  if (autoMode) {
-    fanState = (tempInt > TEMP_FAN_ON_C);
-    waterState = (soilPct < SOIL_WATER_ON_PCT);
-    updateRelays();
-  }
+  revisarInactividadYModoAuto(tempInt, soilPct);
 
   showValues(tempInt, humInt, soilPct);
   updateHeatLeds(tempInt);
